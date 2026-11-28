@@ -204,6 +204,14 @@ button.seg{cursor:pointer}
 .angle-sub{display:block; font-style:normal; font-size:.82rem; color:var(--muted); margin-top:2px}
 .angle-note{font-size:.82rem; color:var(--muted); margin:-6px 0 0 !important}
 
+/* Passo na esteira */
+.fields.three{grid-template-columns:repeat(3,1fr); margin-top:6px}
+.howto{background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px; margin:16px 0}
+.howto summary{font-weight:700; cursor:pointer}
+.howto ol{margin:10px 0 0; padding-left:20px}
+.howto li{margin:6px 0}
+@media (max-width:480px){.fields.three{grid-template-columns:repeat(3,1fr)}}
+
 .print-only{display:none}
 [hidden]{display:none !important}
 
@@ -432,6 +440,8 @@ const state = {
   paciente:{id:"", lado:"Bilateral"},
   calc:{dist:"10", tempo:"", passos:"", idade:"", sexo:"F", ritmo:"habitual"},
   calcInReport:null,
+  passo:{vel:"", unid:"kmh", d1:"",d2:"",d3:"", e1:"",e2:"",e3:""},
+  passoInReport:null,
   atlas:"ic"
 };
 const $ = s => document.querySelector(s);
@@ -499,6 +509,7 @@ function viewHome(){
     <nav class="modules" aria-label="Ferramentas">
       <button class="module" data-go="analise"><h2>Análise observacional</h2><p>Marque os desvios que você vê e receba causas prováveis, testes para confirmar e a direção do tratamento.</p><span class="chev" aria-hidden="true">›</span></button>
       <button class="module" data-go="calc"><h2>Teste de caminhada de 10 m</h2><p>Calcule velocidade, cadência e comprimento do passo e compare com valores de referência.</p><span class="chev" aria-hidden="true">›</span></button>
+      <button class="module" data-go="passo"><h2>Comprimento do passo na esteira</h2><p>Use a velocidade da esteira e o tempo de cada passo para calcular comprimento, cadência e simetria entre os lados.</p><span class="chev" aria-hidden="true">›</span></button>
       <button class="module" data-go="atlas"><h2>Atlas das fases</h2><p>Ângulos articulares, músculos ativos e objetivo funcional de cada uma das oito fases.</p><span class="chev" aria-hidden="true">›</span></button>
     </nav>`;
 }
@@ -531,10 +542,11 @@ function viewAnalise(){
 function viewResultado(){
   const devs = DEVIATIONS.filter(d=>state.selected.has(d.id));
   const c = state.calcInReport;
+  const pe = state.passoInReport;
   const hoje = new Date().toLocaleDateString("pt-BR");
-  if(!devs.length && !c){
+  if(!devs.length && !c && !pe){
     return `<div class="view-head"><h1>Relatório</h1>
-      <p>O relatório está vazio. Marque desvios na análise observacional ou adicione um teste de 10 m.</p></div>
+      <p>O relatório está vazio. Marque desvios na análise observacional ou adicione um dos testes.</p></div>
       <div class="actions"><button class="btn" data-go="analise">Abrir análise observacional</button><button class="btn ghost" data-go="calc">Abrir teste de 10 m</button></div>`;
   }
   const findings = devs.map(d=>`
@@ -553,17 +565,27 @@ function viewResultado(){
       ${c.pct?`<li>${fmt(c.pct,0)}% do valor de referência para idade e sexo (${fmt(c.norm)} m/s)</li>`:""}
       <li>${c.faixa}</li></ul>
     </article>` : "";
+  const passoHtml = pe ? `<article class="finding">
+      <h3>Comprimento do passo na esteira</h3>
+      <h4>Resultados (esteira a ${fmt(pe.v)} m/s)</h4>
+      <ul><li>Passo direito: ${fmt(pe.cD*100,0)} cm (tempo ${fmt(pe.tD)} s)</li>
+      <li>Passo esquerdo: ${fmt(pe.cE*100,0)} cm (tempo ${fmt(pe.tE)} s)</li>
+      <li>Passada: ${fmt(pe.passada*100,0)} cm</li>
+      <li>Cadência: ${fmt(pe.cad,0)} passos/min</li>
+      <li>Índice de simetria: ${fmt(pe.si,1)}%${pe.maior?` (passo ${pe.maior} maior)`:""}</li></ul>
+    </article>` : "";
   return `<div class="view-head">
       <p class="print-only"><strong>Marcha Lab | Prof. Felipe Cerqueira</strong></p>
       <h1>Relatório de análise da marcha</h1>
       <div class="report-meta"><span>Data: ${hoje}</span>${state.paciente.id?`<span>Paciente: ${esc(state.paciente.id)}</span>`:""}<span>Lado: ${state.paciente.lado}</span></div>
     </div>
-    ${findings}${calcHtml}
+    ${findings}${calcHtml}${passoHtml}
     <p class="disclaimer">As causas listadas são hipóteses a partir da observação. Confirme com o exame físico antes de definir a conduta. Ângulos e referências seguem Perry e Burnfield (2010) e Bohannon e Andrews (2011).</p>
     <div class="actions">
       <button class="btn" id="pdfBtn">Salvar em PDF</button>
       <button class="btn ghost" data-go="analise">Editar desvios</button>
       ${c?`<button class="btn ghost" id="rmCalc">Remover teste de 10 m</button>`:""}
+      ${pe?`<button class="btn ghost" id="rmPasso">Remover passo na esteira</button>`:""}
     </div>`;
 }
 
@@ -627,6 +649,71 @@ function viewCalc(){
     <div id="calcOut">${calcResultsHtml()}</div>`;
 }
 
+/* ---------- Comprimento do passo na esteira ---------- */
+const num = v => { const n = parseFloat(String(v).replace(",", ".")); return n>0 ? n : null; };
+const media = arr => { const ok = arr.map(num).filter(Boolean); return ok.length ? ok.reduce((a,b)=>a+b,0)/ok.length : null; };
+function computePasso(){
+  const p = state.passo;
+  const vel = num(p.vel); if(!vel) return null;
+  const v = p.unid==="kmh" ? vel/3.6 : vel;
+  const tD = media([p.d1,p.d2,p.d3]), tE = media([p.e1,p.e2,p.e3]);
+  if(!tD || !tE) return null;
+  const cD = v*tD, cE = v*tE;
+  const si = Math.abs(cD-cE)/((cD+cE)/2)*100;
+  return {v, tD, tE, cD, cE, passada:cD+cE, cad:120/(tD+tE), si,
+    maior: si<0.05 ? "" : (cD>cE ? "direito" : "esquerdo")};
+}
+function passoResultsHtml(){
+  const r = computePasso();
+  if(!r) return `<p class="empty">Informe a velocidade e pelo menos um tempo de cada lado para ver os resultados.</p>`;
+  return `<div class="result-grid">
+      <div class="metric"><b>${fmt(r.cD*100,0)}</b><span>cm passo D</span></div>
+      <div class="metric"><b>${fmt(r.cE*100,0)}</b><span>cm passo E</span></div>
+      <div class="metric"><b>${fmt(r.passada*100,0)}</b><span>cm passada</span></div>
+    </div>
+    <div class="result-grid">
+      <div class="metric"><b>${fmt(r.cad,0)}</b><span>passos/min</span></div>
+      <div class="metric"><b>${fmt(r.si,1)}%</b><span>índice de simetria</span></div>
+      <div class="metric"><b>${fmt(r.v)}</b><span>m/s na esteira</span></div>
+    </div>
+    <div class="compare">
+      <p>Tempo médio do passo: direito ${fmt(r.tD)} s, esquerdo ${fmt(r.tE)} s.</p>
+      <p>${r.maior?`O passo ${r.maior} é maior.`:"Os passos têm o mesmo comprimento."} O índice de simetria é a diferença entre os lados em relação à média deles; 0% indica simetria total.</p>
+      <p class="hint">Comprimento = velocidade da esteira × tempo do passo. Na esteira, o passo costuma ser um pouco diferente do passo no solo.</p>
+    </div>
+    <div class="actions"><button class="btn" id="addPasso">Adicionar ao relatório</button><button class="btn ghost" data-go="resultado">Ver relatório</button></div>`;
+}
+function viewPasso(){
+  const p = state.passo;
+  const inp = (k,label,ph="") => `<div class="field"><label for="p_${k}">${label}</label><input id="p_${k}" data-p="${k}" inputmode="decimal" value="${esc(p[k])}" placeholder="${ph}"></div>`;
+  return `<div class="view-head">
+      <h1>Comprimento do passo na esteira</h1>
+      <p>Calcule o comprimento de cada passo a partir da velocidade da esteira e do tempo do passo.</p>
+    </div>
+    <details class="howto" open>
+      <summary>Como medir</summary>
+      <ol>
+        <li><b>Posicione o celular</b> na lateral da esteira, na altura dos pés, com os dois pés aparecendo no vídeo. Se possível, use a câmera lenta.</li>
+        <li><b>Ajuste a velocidade</b> da esteira e deixe o paciente caminhar alguns minutos até a marcha estabilizar. Anote a velocidade mostrada no painel.</li>
+        <li><b>Grave cerca de 10 segundos</b> de marcha, sem mudar a velocidade.</li>
+        <li><b>Meça o passo direito:</b> no vídeo, anote o tempo, em segundos, do contato inicial do pé esquerdo até o contato inicial do pé direito.</li>
+        <li><b>Meça o passo esquerdo:</b> do contato inicial do pé direito até o contato inicial do pé esquerdo.</li>
+        <li><b>Repita em até 3 passos de cada lado</b> para melhorar a precisão. O app calcula a média.</li>
+        <li><b>Digite os dados</b> abaixo: a velocidade e os tempos de cada passo.</li>
+      </ol>
+    </details>
+    <div class="fields">
+      ${inp("vel","Velocidade da esteira","Ex.: 4,5")}
+      <div class="field"><label for="p_unid">Unidade</label><select id="p_unid" data-p="unid">
+        <option value="kmh" ${p.unid==="kmh"?"selected":""}>km/h</option><option value="ms" ${p.unid==="ms"?"selected":""}>m/s</option></select></div>
+    </div>
+    <h2 class="seg-title">Tempo do passo direito (s)</h2>
+    <div class="fields three">${inp("d1","1ª medida","Ex.: 0,55")}${inp("d2","2ª (opcional)")}${inp("d3","3ª (opcional)")}</div>
+    <h2 class="seg-title">Tempo do passo esquerdo (s)</h2>
+    <div class="fields three">${inp("e1","1ª medida","Ex.: 0,57")}${inp("e2","2ª (opcional)")}${inp("e3","3ª (opcional)")}</div>
+    <div id="passoOut">${passoResultsHtml()}</div>`;
+}
+
 function viewAtlas(){
   const p = phaseById(state.atlas);
   const desvios = DEVIATIONS.filter(d=>d.fases.includes(p.id));
@@ -654,7 +741,7 @@ function viewAtlas(){
 /* =========================================================
    ROTEAMENTO
    ========================================================= */
-const VIEWS = {"":viewHome, analise:viewAnalise, resultado:viewResultado, calc:viewCalc, atlas:viewAtlas, conta:viewConta, alunos:viewAlunos};
+const VIEWS = {"":viewHome, analise:viewAnalise, resultado:viewResultado, calc:viewCalc, passo:viewPasso, atlas:viewAtlas, conta:viewConta, alunos:viewAlunos};
 function render(){
   const route = location.hash.replace("#","");
   const logged = !!authUI.user;
@@ -691,6 +778,8 @@ document.addEventListener("click", e=>{
   if(ph){ state.atlas = ph.dataset.phase; render(); return; }
   if(e.target.id==="addCalc"){ state.calcInReport = computeCalc(); toast("Teste adicionado ao relatório"); return; }
   if(e.target.id==="rmCalc"){ state.calcInReport = null; render(); return; }
+  if(e.target.id==="addPasso"){ state.passoInReport = computePasso(); toast("Medida adicionada ao relatório"); return; }
+  if(e.target.id==="rmPasso"){ state.passoInReport = null; render(); return; }
   if(e.target.id==="pdfBtn"){ window.print(); return; }
   const md = e.target.closest("[data-mode]");
   if(md){ authUI.mode = md.dataset.mode; authUI.err = ""; authUI.msg = ""; render(); return; }
@@ -706,10 +795,12 @@ document.addEventListener("change", e=>{
   }
   if(e.target.id==="pLado") state.paciente.lado = e.target.value;
   if(e.target.dataset.c){ state.calc[e.target.dataset.c] = e.target.value; $("#calcOut").innerHTML = calcResultsHtml(); }
+  if(e.target.dataset.p){ state.passo[e.target.dataset.p] = e.target.value; $("#passoOut").innerHTML = passoResultsHtml(); }
 });
 document.addEventListener("input", e=>{
   if(e.target.id==="pId") state.paciente.id = e.target.value;
   if(e.target.dataset.c && e.target.tagName==="INPUT"){ state.calc[e.target.dataset.c] = e.target.value; $("#calcOut").innerHTML = calcResultsHtml(); }
+  if(e.target.dataset.p && e.target.tagName==="INPUT"){ state.passo[e.target.dataset.p] = e.target.value; $("#passoOut").innerHTML = passoResultsHtml(); }
 });
 $("#dockBtn").addEventListener("click", ()=>go("resultado"));
 $("#backBtn").addEventListener("click", ()=>go(""));
